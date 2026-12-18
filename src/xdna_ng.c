@@ -4,10 +4,13 @@
 #include <stddef.h>
 #include <fcntl.h>
 #include <drm/drm.h>
+#include <drm/amdxdna_accel.h>
 #include <sys/ioctl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+static int query_param(int fd, uint32_t param, void *buf, uint32_t size);
 
 int xdna_open(xdna_dev *dev, const char *path) {
     if (dev == NULL) return -EINVAL;
@@ -59,4 +62,52 @@ int xdna_open(xdna_dev *dev, const char *path) {
 int xdna_close(const xdna_dev *dev) {
     if (close(dev->fd) == 0) return 0;
     return -errno;
+}
+
+int xdna_query_info(const xdna_dev *dev, xdna_info *out) {
+    if (!dev || dev->fd < 0 || !out) {
+        return -EINVAL;
+    }
+
+    struct amdxdna_drm_query_aie_metadata meta = {0};
+    int rc = query_param(dev->fd, DRM_AMDXDNA_QUERY_AIE_METADATA, &meta, sizeof(meta));
+    if (rc < 0) {
+        return rc;
+    }
+
+    struct amdxdna_drm_query_clock_metadata clk = {0};
+    rc = query_param(dev->fd, DRM_AMDXDNA_QUERY_CLOCK_METADATA, &clk, sizeof(clk));
+    if (rc < 0) {
+        return rc;
+    }
+
+    struct amdxdna_drm_query_firmware_version fw = {0};
+    rc = query_param(dev->fd, DRM_AMDXDNA_QUERY_FIRMWARE_VERSION, &fw, sizeof(fw));
+    if (rc < 0) {
+        return rc;
+    }
+
+    *out = (xdna_info){
+        .cols = meta.cols,
+        .rows = meta.rows,
+        .core_rows = meta.core.row_count,
+        .mem_rows = meta.mem.row_count,
+        .npu_mhz = clk.mp_npu_clock.freq_mhz,
+        .h_mhz = clk.h_clock.freq_mhz,
+        .fw_major = fw.major,
+        .fw_minor = fw.minor,
+        .fw_patch = fw.patch,
+        .fw_build = fw.build,
+    };
+
+    return 0;
+}
+
+static int query_param(int fd, uint32_t param, void *buf, uint32_t size) {
+    struct amdxdna_drm_get_info req = {
+        .param = param,
+        .buffer_size = size,
+        .buffer = (uintptr_t)buf,
+    };
+    return ioctl(fd, DRM_IOCTL_AMDXDNA_GET_INFO, &req) == 0 ? 0 : -errno;
 }
