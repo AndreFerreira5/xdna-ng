@@ -44,7 +44,7 @@ int xdna_open(xdna_dev *dev, const char *path) {
         if (ioctl(fd, DRM_IOCTL_VERSION, &ver) == 0) {
             const size_t n = ver.name_len < sizeof(name) ? ver.name_len : sizeof(name) - 1;
             name[n] = '\0';
-            if (strcmp(name, "amdxdna") == 0) {
+            if (strcmp(name, "amdxdna_accel_driver") == 0) {
                 dev->fd = fd;
                 return 0;
             }
