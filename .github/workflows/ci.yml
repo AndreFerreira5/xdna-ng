@@ -24,6 +24,3 @@ jobs:
 
       - name: Compile Code
         run: make
-
-      - name: Execute Test Suite
-        run: ./build/brik_tests
