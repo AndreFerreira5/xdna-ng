@@ -55,3 +55,8 @@ int xdna_open(xdna_dev *dev, const char *path) {
     // if no npu is found
     return -ENODEV;
 }
+
+int xdna_close(const xdna_dev *dev) {
+    if (close(dev->fd) == 0) return 0;
+    return -errno;
+}

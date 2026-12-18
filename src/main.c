@@ -3,5 +3,7 @@
 
 int main() {
     xdna_dev dev;
-    return xdna_open(&dev, NULL);
+    xdna_open(&dev, NULL);
+    xdna_close(&dev);
+    return 0;
 }
