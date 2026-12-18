@@ -1,0 +1,23 @@
+#ifndef XDNA_NG_H
+#define XDNA_NG_H
+
+#include <stdint.h>
+
+typedef struct {
+    int fd;
+} xdna_dev;
+
+typedef struct {
+    uint16_t cols;
+    uint16_t rows;
+    uint16_t core_rows;
+    uint16_t mem_rows;
+    uint32_t npu_mhz;
+    uint32_t h_mhz;
+    uint32_t fw_major;
+    uint32_t fw_minor;
+    uint32_t fw_patch;
+    uint32_t fw_build;
+} xdna_info;
+
+#endif
