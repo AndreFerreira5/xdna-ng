@@ -20,4 +20,7 @@ typedef struct {
     uint32_t fw_build;
 } xdna_info;
 
+/* Return 0 on success, negative -errno on failure. */
+int xdna_open(xdna_dev *dev, const char *path);
+
 #endif
