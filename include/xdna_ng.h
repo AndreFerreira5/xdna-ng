@@ -22,5 +22,6 @@ typedef struct {
 
 /* Return 0 on success, negative -errno on failure. */
 int xdna_open(xdna_dev *dev, const char *path);
+int xdna_close(const xdna_dev *dev);
 
 #endif
