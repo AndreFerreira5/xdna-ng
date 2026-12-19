@@ -1,5 +1,8 @@
 #include <stdio.h>
 #include <vulkan/vulkan.h>
+#include <unistd.h>
+#include <string.h>
+#include "xdna_ng.h"
 
 typedef struct {
     VkInstance inst;
@@ -10,6 +13,8 @@ typedef struct {
     PFN_vkGetMemoryFdKHR get_mem_fd;
     PFN_vkGetSemaphoreFdKHR get_sem_fd;
 } vk_ctx;
+
+static uint32_t find_mem_type(VkPhysicalDevice apu, uint32_t type_bits, VkMemoryPropertyFlags want);
 
 static int vk_init(vk_ctx *vk) {
     VkApplicationInfo app = {
@@ -138,6 +143,114 @@ int main() {
         return 1;
     }
 
+    int exit_code = 1;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    int dmabuf_fd = -1;
+    xdna_dev npu = { .fd = -1 };
+    xdna_bo bo = {0};
+
+    const VkDeviceSize buf_size = 16 * 1024 * 1024; // 16 MiB
+
+    VkExternalMemoryBufferCreateInfo ext_buf = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+
+    VkBufferCreateInfo bci = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext = &ext_buf,
+        .size = buf_size,
+        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+
+    VkResult res = vkCreateBuffer(vk.dev, &bci, NULL, &buf);
+    if (res != VK_SUCCESS) {
+        fprintf(stderr, "vkCreateBuffer failed: %d\n", res);
+        goto cleanup;
+    }
+
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(vk.dev, buf, &req);
+    const uint32_t mem_index = find_mem_type(vk.apu, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mem_index == UINT32_MAX) {
+        goto cleanup;
+    }
+
+    VkExportMemoryAllocateInfo exp_mem = {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+
+    VkMemoryAllocateInfo mai = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = &exp_mem,
+        .allocationSize = req.size,
+        .memoryTypeIndex = mem_index,
+    };
+
+    res = vkAllocateMemory(vk.dev, &mai, NULL, &mem);
+    if (res != VK_SUCCESS) {
+        fprintf(stderr, "vkAllocateMemory failed: %d\n", res);
+        goto cleanup;
+    }
+
+    res = vkBindBufferMemory(vk.dev, buf, mem, 0);
+    if (res != VK_SUCCESS) {
+        fprintf(stderr, "vkBindBufferMemory failed: %d\n", res);
+        goto cleanup;
+    }
+
+    VkMemoryGetFdInfoKHR fdi = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+        .memory = mem,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+
+    res = vk.get_mem_fd(vk.dev, &fdi, &dmabuf_fd);
+    if (res != VK_SUCCESS) {
+        fprintf(stderr, "PFN_vkGetMemoryFdKHR failed: %d\n", res);
+        goto cleanup;
+    }
+
+    int err = xdna_open(&npu, NULL);
+    if (err < 0) {
+        fprintf(stderr, "Error opening XDNA NPU: %s\n", strerror(-err));
+        goto cleanup;
+    }
+
+    err = xdna_bo_import_dmabuf(&npu, dmabuf_fd, req.size, &bo);
+    if (err < 0) {
+        fprintf(stderr, "Error importing XDNA NPU dmabuf: %s\n", strerror(-err));
+        goto cleanup;
+    }
+
+    printf("imported dmabuf fd=%d -> xdna bo handle=%u size=%lu\n", dmabuf_fd, bo.handle, (unsigned long)bo.size);
+
+    exit_code = 0;
+    cleanup:
+        if (npu.fd >= 0) {
+            xdna_bo_close(&npu, &bo);
+            xdna_close(&npu);
+        }
+        if (dmabuf_fd >= 0) {
+            close(dmabuf_fd);
+        }
+        if (buf != VK_NULL_HANDLE) vkDestroyBuffer(vk.dev, buf, NULL);
+        if (mem != VK_NULL_HANDLE) vkFreeMemory(vk.dev, mem, NULL);
+
     vk_cleanup(&vk);
-    return 0;
+    return exit_code;
+}
+
+static uint32_t find_mem_type(VkPhysicalDevice apu, uint32_t type_bits, VkMemoryPropertyFlags want) {
+    VkPhysicalDeviceMemoryProperties mp = {0};
+    vkGetPhysicalDeviceMemoryProperties(apu, &mp);
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
+        if ((type_bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
 }
