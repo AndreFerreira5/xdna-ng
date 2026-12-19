@@ -60,6 +60,7 @@ int xdna_open(xdna_dev *dev, const char *path) {
 }
 
 int xdna_close(const xdna_dev *dev) {
+    if (dev == NULL || dev->fd < 0) return -EINVAL;
     if (close(dev->fd) == 0) return 0;
     return -errno;
 }
