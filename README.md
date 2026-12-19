@@ -1,6 +1,11 @@
 <div align="center">
 
+<img src="assets/xdna-ng.png" alt="xdna-ng" width="200"/>
+
 # xdna-ng
+
+[![ci](https://github.com/BrikWare/brik/actions/workflows/ci.yml/badge.svg)](https://github.com/BrikWare/brik/actions/workflows/ci.yml)
+
 
 Linux zero-copy bridge (`Vulkan` ↔ `amdxdna`) offloading temporal upscaling and frame generation to AMD XDNA 2 NPUs. 
 
