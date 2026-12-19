@@ -111,3 +111,31 @@ static int query_param(int fd, uint32_t param, void *buf, uint32_t size) {
     };
     return ioctl(fd, DRM_IOCTL_AMDXDNA_GET_INFO, &req) == 0 ? 0 : -errno;
 }
+
+int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdna_bo *out) {
+    if (dev == NULL || dev->fd < 0 || dmabuf_fd < 0 || size == 0 || out == NULL) {
+        return -EINVAL;
+    }
+
+    // num_entries == 0 selects dmabuf_fd import instead of a user VA list
+    struct amdxdna_drm_va_tbl vatbl = {
+        .dmabuf_fd = dmabuf_fd,
+        .num_entries = 0,
+    };
+
+    // For SHMEM import, amdxdna reads the va_tbl descriptor from cbo.vaddr
+    struct amdxdna_drm_create_bo cbo = {
+        .vaddr = (uintptr_t)&vatbl,
+        .size = size,
+        .type = AMDXDNA_BO_SHMEM,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_AMDXDNA_CREATE_BO, &cbo) == -1) {
+        return -errno;
+    }
+
+    out->handle = cbo.handle;
+    out->size = size;
+
+    return 0;
+}

@@ -25,4 +25,15 @@ int xdna_open(xdna_dev *dev, const char *path);
 int xdna_close(const xdna_dev *dev);
 int xdna_query_info(const xdna_dev *dev, xdna_info *out);
 
+typedef struct {
+    uint32_t handle;
+    uint64_t size;
+} xdna_bo;
+
+typedef struct {
+    uint32_t handle;
+} xdna_sync;
+
+int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdna_bo *out);
+
 #endif
