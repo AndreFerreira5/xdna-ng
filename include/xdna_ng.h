@@ -36,5 +36,10 @@ typedef struct {
 
 int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdna_bo *out);
 int xdna_bo_close(const xdna_dev *dev, xdna_bo *bo);
+int xdna_sync_create(const xdna_dev *dev, xdna_sync *out);
+int xdna_sync_destroy(const xdna_dev *dev, xdna_sync *sync);
+int xdna_sync_import_fd(const xdna_dev *dev, xdna_sync *sync, int sync_fd);
+/* timeout_ns < 0 waits forever, >= 0 is a relative timeout in nanoseconds. */
+int xdna_sync_wait(const xdna_dev *dev, const xdna_sync *sync, int64_t timeout_ns);
 
 #endif

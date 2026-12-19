@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 static int query_param(int fd, uint32_t param, void *buf, uint32_t size);
 
@@ -155,5 +156,79 @@ int xdna_bo_close(const xdna_dev *dev, xdna_bo *bo) {
 
     bo->handle = AMDXDNA_INVALID_BO_HANDLE;
     bo->size = 0;
+    return 0;
+}
+
+int xdna_sync_create(const xdna_dev *dev, xdna_sync *out) {
+    if (!dev || dev->fd < 0 || out == NULL) return -EINVAL;
+
+    struct drm_syncobj_create sc = {0};
+
+    if (ioctl(dev->fd, DRM_IOCTL_SYNCOBJ_CREATE, &sc) == -1) {
+        return -errno;
+    }
+
+    out->handle = sc.handle;
+    return 0;
+}
+
+int xdna_sync_destroy(const xdna_dev *dev, xdna_sync *sync) {
+    if (!dev || dev->fd < 0 || sync == NULL) return -EINVAL;
+    if (sync->handle == 0) return 0; // sync already destroyed
+
+    struct drm_syncobj_destroy sd = {
+        .handle = sync->handle,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_SYNCOBJ_DESTROY, &sd) == -1) {
+        return -errno;
+    }
+
+    sync->handle = 0;
+    return 0;
+}
+
+int xdna_sync_import_fd(const xdna_dev *dev, xdna_sync *sync, const int sync_fd) {
+    if (!dev || dev->fd < 0 || sync == NULL || sync->handle == 0 || sync_fd < 0) return -EINVAL;
+
+    struct drm_syncobj_handle sh = {
+        .handle = sync->handle,
+        .fd = sync_fd,
+        .flags = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &sh) == -1) {
+        return -errno;
+    }
+
+    return 0;
+}
+
+int xdna_sync_wait(const xdna_dev *dev, const xdna_sync *sync, int64_t timeout_ns) {
+    if (!dev || dev->fd < 0 || sync == NULL || sync->handle == 0) return -EINVAL;
+
+    int64_t abs_ns;
+    if (timeout_ns < 0) {
+        abs_ns = INT64_MAX;
+    } else if (timeout_ns == 0) {
+        abs_ns = 0;
+    } else {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        const int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+        abs_ns = (timeout_ns > INT64_MAX - now_ns) ? INT64_MAX : now_ns + timeout_ns;
+    }
+
+    struct drm_syncobj_wait sw = {
+        .handles = (uintptr_t)&sync->handle,
+        .timeout_nsec = abs_ns,
+        .count_handles = 1,
+        .flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_SYNCOBJ_WAIT, &sw) == -1) {
+        return -errno;
+    }
+
     return 0;
 }
