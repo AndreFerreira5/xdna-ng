@@ -35,5 +35,6 @@ typedef struct {
 } xdna_sync;
 
 int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdna_bo *out);
+int xdna_bo_close(const xdna_dev *dev, xdna_bo *bo);
 
 #endif

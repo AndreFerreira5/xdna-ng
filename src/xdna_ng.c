@@ -140,3 +140,20 @@ int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdn
 
     return 0;
 }
+
+int xdna_bo_close(const xdna_dev *dev, xdna_bo *bo) {
+    if (!dev || dev->fd < 0 || bo == NULL) return -EINVAL;
+    if (bo->handle == AMDXDNA_INVALID_BO_HANDLE) return 0; // already closed buffer object
+
+    struct drm_gem_close cl = {
+        .handle = bo->handle,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_GEM_CLOSE, &cl) == -1) {
+        return -errno;
+    }
+
+    bo->handle = AMDXDNA_INVALID_BO_HANDLE;
+    bo->size = 0;
+    return 0;
+}
