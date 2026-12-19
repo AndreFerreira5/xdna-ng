@@ -86,12 +86,19 @@ static int vk_init(vk_ctx *vk) {
     /* iterate over all the device properties and find the first with VK_QUEUE_COMPUTE_BIT */
     uint32_t qfamily = UINT32_MAX;
     for (uint32_t i = 0; i < count; i++) {
-        if (qprops[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
+        if ((qprops[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
+            !(qprops[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
             qfamily = i;
             break;
         }
     }
     if (qfamily == UINT32_MAX) {
+        for (uint32_t i = 0; i < count; i++) {
+            if (qprops[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
+                qfamily = i;
+                break;
+            }
+        }
         fprintf(stderr, "no compute queue found\n"); return 1;
     }
     vk->qfamily = qfamily;
