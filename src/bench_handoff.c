@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <inttypes.h>
 #include "xdna_ng.h"
 
 typedef struct {
@@ -247,7 +248,7 @@ int main() {
         goto cleanup;
     }
 
-    printf("imported dmabuf fd=%d -> xdna bo handle=%u size=%lu\n", dmabuf_fd, bo.handle, (unsigned long)bo.size);
+    printf("imported dmabuf fd=%d -> xdna bo handle=%u size=%lu xdna_addr=0x%" PRIx64 " map_offset=0x%" PRIx64"\n", dmabuf_fd, bo.handle, (unsigned long)bo.size, bo.xdna_addr, bo.map_offset);
 
     VkExportSemaphoreCreateInfo exp_sem = {
         .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,

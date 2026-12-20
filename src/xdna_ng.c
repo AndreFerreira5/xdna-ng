@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
+#include <sys/mman.h>
 
 static int query_param(int fd, uint32_t param, void *buf, uint32_t size);
 static int query_bo_info(const xdna_dev *dev, xdna_bo *bo);
@@ -115,6 +116,69 @@ static int query_param(int fd, uint32_t param, void *buf, uint32_t size) {
     return ioctl(fd, DRM_IOCTL_AMDXDNA_GET_INFO, &req) == 0 ? 0 : -errno;
 }
 
+int xdna_bo_alloc(const xdna_dev *dev, const uint32_t type, const uint64_t size, xdna_bo *out) {
+    if (dev == NULL || dev->fd < 0 || size == 0 || out == NULL) {
+        return -EINVAL;
+    }
+
+    struct amdxdna_drm_create_bo cbo = {
+        .size = size,
+        .type = type,
+        .vaddr = 0,
+        .flags = 0,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_AMDXDNA_CREATE_BO, &cbo) == -1) {
+        return -errno;
+    }
+
+    *out = (xdna_bo){ .size = size, .handle = cbo.handle };
+
+    const int rc = query_bo_info(dev, out);
+    if (rc != 0) {
+        xdna_bo_close(dev, out);
+        return rc;
+    }
+
+    return 0;
+}
+
+int xdna_bo_mmap(const xdna_dev *dev, xdna_bo *bo) {
+    if (dev == NULL || dev->fd < 0 || bo == NULL || bo->handle == AMDXDNA_INVALID_BO_HANDLE || bo->size == 0) {
+        return -EINVAL;
+    }
+    if (bo->mapped) {
+        return 0;
+    }
+
+    void *p = mmap(NULL, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED, dev->fd, (off_t)bo->map_offset);
+    if (p == MAP_FAILED) {
+        return -errno;
+    }
+
+    bo->mapped = p;
+    return 0;
+}
+
+int xdna_bo_munmap(xdna_bo *bo) {
+    if (bo == NULL) {
+        return -EINVAL;
+    }
+    if (bo->mapped == NULL) {
+        return 0;
+    }
+    if (bo->size == 0) {
+        return -EINVAL;
+    }
+
+    if (munmap(bo->mapped, bo->size) == -1) {
+        return -errno;
+    }
+
+    bo->mapped = NULL;
+    return 0;
+}
+
 int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdna_bo *out) {
     if (dev == NULL || dev->fd < 0 || dmabuf_fd < 0 || size == 0 || out == NULL) {
         return -EINVAL;
@@ -137,8 +201,7 @@ int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdn
         return -errno;
     }
 
-    out->handle = cbo.handle;
-    out->size = size;
+    *out = (xdna_bo){ .size = size, .handle = cbo.handle };
 
     const int rc = query_bo_info(dev, out);
     if (rc != 0) {
@@ -156,6 +219,11 @@ int xdna_bo_close(const xdna_dev *dev, xdna_bo *bo) {
     struct drm_gem_close cl = {
         .handle = bo->handle,
     };
+
+    const int rc = xdna_bo_munmap(bo);
+    if (rc != 0) {
+        return rc;
+    }
 
     if (ioctl(dev->fd, DRM_IOCTL_GEM_CLOSE, &cl) == -1) {
         return -errno;

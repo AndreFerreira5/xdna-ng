@@ -7,6 +7,10 @@ typedef struct {
     int fd;
 } xdna_dev;
 
+/* Return 0 on success, negative -errno on failure. */
+int xdna_open(xdna_dev *dev, const char *path);
+int xdna_close(const xdna_dev *dev);
+
 typedef struct {
     uint32_t npu_mhz;
     uint32_t h_mhz;
@@ -20,24 +24,27 @@ typedef struct {
     uint16_t mem_rows;
 } xdna_info;
 
-/* Return 0 on success, negative -errno on failure. */
-int xdna_open(xdna_dev *dev, const char *path);
-int xdna_close(const xdna_dev *dev);
 int xdna_query_info(const xdna_dev *dev, xdna_info *out);
 
 typedef struct {
+    void *mapped;
     uint64_t map_offset; // offset for mmap() when the cpu needs to touch the BO
     uint64_t xdna_addr;
     uint64_t size;
     uint32_t handle;
 } xdna_bo;
 
+/* type: AMDXDNA_BO_SHMEM, AMDXDNA_BO_DEV_HEAP, AMDXDNA_BO_DEV, or AMDXDNA_BO_CMD */
+int xdna_bo_alloc(const xdna_dev *dev, const uint32_t type, const uint64_t size, xdna_bo *out);
+int xdna_bo_mmap(const xdna_dev *dev, xdna_bo *bo);
+int xdna_bo_munmap(xdna_bo *bo);
+int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdna_bo *out);
+int xdna_bo_close(const xdna_dev *dev, xdna_bo *bo);
+
 typedef struct {
     uint32_t handle;
 } xdna_sync;
 
-int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdna_bo *out);
-int xdna_bo_close(const xdna_dev *dev, xdna_bo *bo);
 int xdna_sync_create(const xdna_dev *dev, xdna_sync *out);
 int xdna_sync_destroy(const xdna_dev *dev, xdna_sync *sync);
 int xdna_sync_import_fd(const xdna_dev *dev, xdna_sync *sync, int sync_fd);
