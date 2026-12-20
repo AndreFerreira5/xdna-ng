@@ -26,6 +26,8 @@ int xdna_close(const xdna_dev *dev);
 int xdna_query_info(const xdna_dev *dev, xdna_info *out);
 
 typedef struct {
+    uint64_t map_offset; // offset for mmap() when the cpu needs to touch the BO
+    uint64_t xdna_addr;
     uint64_t size;
     uint32_t handle;
 } xdna_bo;

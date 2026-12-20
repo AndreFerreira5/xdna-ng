@@ -12,6 +12,7 @@
 #include <time.h>
 
 static int query_param(int fd, uint32_t param, void *buf, uint32_t size);
+static int query_bo_info(const xdna_dev *dev, xdna_bo *bo);
 
 int xdna_open(xdna_dev *dev, const char *path) {
     if (dev == NULL) return -EINVAL;
@@ -139,6 +140,12 @@ int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdn
     out->handle = cbo.handle;
     out->size = size;
 
+    const int rc = query_bo_info(dev, out);
+    if (rc != 0) {
+        xdna_bo_close(dev, out);
+        return -errno;
+    }
+
     return 0;
 }
 
@@ -154,8 +161,7 @@ int xdna_bo_close(const xdna_dev *dev, xdna_bo *bo) {
         return -errno;
     }
 
-    bo->handle = AMDXDNA_INVALID_BO_HANDLE;
-    bo->size = 0;
+    *bo = (xdna_bo){ .handle = AMDXDNA_INVALID_BO_HANDLE};
     return 0;
 }
 
@@ -230,5 +236,23 @@ int xdna_sync_wait(const xdna_dev *dev, const xdna_sync *sync, int64_t timeout_n
         return -errno;
     }
 
+    return 0;
+}
+
+static int query_bo_info(const xdna_dev *dev, xdna_bo *bo) {
+    if (dev == NULL || dev->fd < 0 || bo == NULL) {
+        return -EINVAL;
+    }
+
+    struct amdxdna_drm_get_bo_info info = {
+        .handle = bo->handle,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info) == -1) {
+        return -errno;
+    }
+
+    bo->xdna_addr = info.xdna_addr;
+    bo->map_offset = info.map_offset;
     return 0;
 }
