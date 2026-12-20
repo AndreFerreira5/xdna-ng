@@ -143,7 +143,7 @@ int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdn
     const int rc = query_bo_info(dev, out);
     if (rc != 0) {
         xdna_bo_close(dev, out);
-        return -errno;
+        return rc;
     }
 
     return 0;
