@@ -11,7 +11,14 @@ build/bench_handoff: src/xdna_ng.c src/bench_handoff.c include/xdna_ng.h
 	mkdir -p build
 	$(CC) $(CFLAGS) src/xdna_ng.c src/bench_handoff.c -o $@ -lvulkan
 
+build/test_xdna: src/xdna_ng.c tests/test_xdna.c include/xdna_ng.h
+	mkdir -p build
+	$(CC) $(CFLAGS) src/xdna_ng.c tests/test_xdna.c -o $@
+
+test: build/test_xdna
+	./build/test_xdna
+
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all test clean
