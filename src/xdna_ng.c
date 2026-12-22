@@ -324,3 +324,74 @@ static int query_bo_info(const xdna_dev *dev, xdna_bo *bo) {
     bo->map_offset = info.map_offset;
     return 0;
 }
+
+int xdna_ctx_create(const xdna_dev *dev, uint32_t num_tiles, xdna_ctx *out) {
+    if (dev == NULL || dev->fd < 0 || num_tiles <= 0 || out == NULL) {
+        return -EINVAL;
+    }
+
+    struct amdxdna_qos_info qos = {0};
+
+    struct amdxdna_drm_create_hwctx hwctx= {
+        .qos_p = (uintptr_t)&qos,
+        .num_tiles = num_tiles,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_AMDXDNA_CREATE_HWCTX, &hwctx) == -1) {
+        return -errno;
+    }
+
+    out->handle = hwctx.handle;
+    out->syncobj = hwctx.syncobj_handle;
+    return 0;
+}
+
+int xdna_ctx_config_pdi(const xdna_dev *dev, const xdna_ctx *ctx, const xdna_bo *pdi_bo) {
+    if (dev == NULL || dev->fd < 0 || ctx == NULL || ctx->handle == AMDXDNA_INVALID_CTX_HANDLE || pdi_bo == NULL || pdi_bo->handle == AMDXDNA_INVALID_BO_HANDLE) {
+        return -EINVAL;
+    }
+
+    struct {
+        struct amdxdna_hwctx_param_config_cu hdr;
+        struct amdxdna_cu_config cu;
+    } cfg = {
+        .hdr = { .num_cus = 1 },
+        .cu  = { .cu_bo = pdi_bo->handle, .cu_func = 0 },
+    };
+
+    struct amdxdna_drm_config_hwctx ch = {
+        .handle = ctx->handle,
+        .param_type = DRM_AMDXDNA_HWCTX_CONFIG_CU,
+        .param_val = (uintptr_t)&cfg,
+        .param_val_size = sizeof(cfg),
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_AMDXDNA_CONFIG_HWCTX, &ch) == -1) {
+        return -errno;
+    }
+
+    return 0;
+}
+
+int xdna_ctx_destroy(const xdna_dev *dev, xdna_ctx *ctx) {
+    if (ctx == NULL) {
+        return -EINVAL;
+    }
+    if (ctx->handle == AMDXDNA_INVALID_CTX_HANDLE) {
+        return 0;
+    }
+    if (dev == NULL || dev->fd < 0 || ctx->handle == AMDXDNA_INVALID_CTX_HANDLE) {
+        return -EINVAL;
+    }
+
+    struct amdxdna_drm_destroy_hwctx dh = {
+        .handle = ctx->handle
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_AMDXDNA_DESTROY_HWCTX, &dh) == -1) {
+        return -errno;
+    }
+
+    *ctx = (xdna_ctx){0};
+    return 0;
+}

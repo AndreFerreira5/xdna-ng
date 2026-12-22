@@ -51,4 +51,13 @@ int xdna_sync_import_fd(const xdna_dev *dev, xdna_sync *sync, int sync_fd);
 /* timeout_ns < 0 waits forever, >= 0 is a relative timeout in nanoseconds. */
 int xdna_sync_wait(const xdna_dev *dev, const xdna_sync *sync, int64_t timeout_ns);
 
+typedef struct {
+    uint32_t handle;
+    uint32_t syncobj;
+} xdna_ctx;
+
+int xdna_ctx_create(const xdna_dev *dev, uint32_t num_tiles, xdna_ctx *out);
+int xdna_ctx_config_pdi(const xdna_dev *dev, const xdna_ctx *ctx, const xdna_bo *pdi_bo);
+int xdna_ctx_destroy(const xdna_dev *dev, xdna_ctx *ctx);
+
 #endif
