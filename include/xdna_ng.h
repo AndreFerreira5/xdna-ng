@@ -32,6 +32,7 @@ typedef struct {
     uint64_t xdna_addr;
     uint64_t size;
     uint32_t handle;
+    uint32_t type; // AMDXDNA_BO_* as passed to xdna_bo_alloc
 } xdna_bo;
 
 /* type: AMDXDNA_BO_SHMEM, AMDXDNA_BO_DEV_HEAP, AMDXDNA_BO_DEV, or AMDXDNA_BO_CMD */

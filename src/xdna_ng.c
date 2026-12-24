@@ -132,7 +132,7 @@ int xdna_bo_alloc(const xdna_dev *dev, const uint32_t type, const uint64_t size,
         return -errno;
     }
 
-    *out = (xdna_bo){ .size = size, .handle = cbo.handle };
+    *out = (xdna_bo){ .size = size, .handle = cbo.handle, .type = type };
 
     const int rc = query_bo_info(dev, out);
     if (rc != 0) {
@@ -201,7 +201,7 @@ int xdna_bo_import_dmabuf(const xdna_dev *dev, int dmabuf_fd, uint64_t size, xdn
         return -errno;
     }
 
-    *out = (xdna_bo){ .size = size, .handle = cbo.handle };
+    *out = (xdna_bo){ .size = size, .handle = cbo.handle, .type = AMDXDNA_BO_SHMEM };
 
     const int rc = query_bo_info(dev, out);
     if (rc != 0) {
