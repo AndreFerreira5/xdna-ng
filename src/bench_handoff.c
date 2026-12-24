@@ -59,6 +59,7 @@ static int vk_init(vk_ctx *vk) {
         VkPhysicalDeviceProperties dp = {0};
         vkGetPhysicalDeviceProperties(gpus[i], &dp);
 
+        // if later we move on to setups with a discrete gpu we need to alter this check!!
         if (dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
             apu = gpus[i];
             fprintf(stdout, "found device: %s\n", dp.deviceName);
