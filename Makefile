@@ -35,7 +35,14 @@ build/bench_kernel: src/xdna_ng.c tests/bench_kernel.c include/xdna_ng.h
 bench-kernel: build/bench_kernel
 	./build/bench_kernel
 
+build/test_dmabuf_kernel: src/xdna_ng.c tests/test_dmabuf_kernel.c include/xdna_ng.h
+	mkdir -p build
+	$(CC) $(CFLAGS) src/xdna_ng.c tests/test_dmabuf_kernel.c -o $@ -lvulkan
+
+test-dmabuf-kernel: build/test_dmabuf_kernel
+	./build/test_dmabuf_kernel
+
 clean:
 	rm -rf build
 
-.PHONY: all test test-kernel test-bench-handoff bench-kernel clean
+.PHONY: all test test-kernel test-bench-handoff bench-kernel test-dmabuf-kernel clean

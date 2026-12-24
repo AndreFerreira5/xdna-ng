@@ -57,4 +57,5 @@ make
 make test # library guards and BO/sync roundtrip
 make test-kernel # run build/kernels/add_one.* on the NPU (0x41 -> 0x42)
 make bench-kernel # steady-state add_one submit/wait latency (50 warmup + 1000 iters)
+make test-dmabuf-kernel # Vulkan dma-buf -> add_one -> readback (0x41 -> 0x42)
 ```
