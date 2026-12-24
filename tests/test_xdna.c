@@ -20,6 +20,7 @@ static void test_guards(void) {
     xdna_info info = {0};
     xdna_bo bo = {0};
     xdna_sync sync = {0};
+    xdna_ctx ctx = {0};
 
     CHECK(xdna_open(NULL, NULL) == -EINVAL);
     CHECK(xdna_close(NULL) == -EINVAL);
@@ -46,6 +47,10 @@ static void test_guards(void) {
     CHECK(xdna_sync_import_fd(&fake, &sync, 0) == -EINVAL);
     CHECK(xdna_sync_wait(&bad, &sync, 0) == -EINVAL);
     CHECK(xdna_sync_wait(&fake, &sync, 0) == -EINVAL);
+
+    CHECK(xdna_ctx_wait(&bad, &ctx, 0, 0) == -EINVAL);
+    CHECK(xdna_ctx_wait(&fake, &ctx, 0, 0) == -EINVAL);
+    CHECK(xdna_ctx_wait(&fake, NULL, 0, 0) == -EINVAL);
 }
 
 static void test_bo_roundtrip(const xdna_dev *dev, const char *label, uint32_t type, uint64_t size) {
