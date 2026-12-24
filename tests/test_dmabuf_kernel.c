@@ -10,6 +10,7 @@
 #include "xdna_ng.h"
 
 #include <drm/amdxdna_accel.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
@@ -24,6 +26,7 @@
 #define FRAME_BYTES 4096u
 #define CMD_BO_SIZE 4096u
 #define WAIT_TIMEOUT_NS 2000000000LL
+#define LOOP_ITERS 100
 
 typedef struct {
     VkInstance inst;
@@ -186,13 +189,32 @@ static int create_ext_buf(vk_ctx *vk, VkDeviceSize size, ext_buf *out) {
 
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(vk->dev, out->buf, &req);
-    const uint32_t mem_index = find_mem_type(vk->apu, req.memoryTypeBits,
-                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    // Non-host-visible VRAM dmabufs fail amdgpu mmap with EPERM, so prefer device-local + host-visible.
+    uint32_t mem_index = find_mem_type(vk->apu, req.memoryTypeBits,
+                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    const char *mem_kind = "device-local host-visible coherent";
     if (mem_index == UINT32_MAX) {
-        fprintf(stderr, "no host-visible coherent memory type\n");
+        mem_index = find_mem_type(vk->apu, req.memoryTypeBits,
+                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        mem_kind = "device-local host-visible";
+    }
+    if (mem_index == UINT32_MAX) {
+        mem_index = find_mem_type(vk->apu, req.memoryTypeBits,
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        mem_kind = "host-visible coherent (fallback)";
+    }
+    if (mem_index == UINT32_MAX) {
+        fprintf(stderr, "no usable memory type\n");
         return 1;
     }
+    VkPhysicalDeviceMemoryProperties mp = {0};
+    vkGetPhysicalDeviceMemoryProperties(vk->apu, &mp);
+    printf("dmabuf memory type %u flags=0x%x (%s)\n", mem_index,
+           mp.memoryTypes[mem_index].propertyFlags, mem_kind);
 
     VkExportMemoryAllocateInfo exp_mem = {
         .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
@@ -348,6 +370,47 @@ static size_t count_not(const volatile uint8_t *p, size_t n, uint8_t want) {
     return bad;
 }
 
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static int cmp_u64(const void *a, const void *b) {
+    const uint64_t x = *(const uint64_t *)a;
+    const uint64_t y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static int count_open_fds(void) {
+    DIR *d = opendir("/proc/self/fd");
+    if (d == NULL) {
+        return -1;
+    }
+    int n = 0;
+    while (readdir(d) != NULL) {
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static void print_latency(const char *label, uint64_t *samples, size_t n) {
+    qsort(samples, n, sizeof(*samples), cmp_u64);
+    uint64_t sum = 0;
+    for (size_t i = 0; i < n; i++) {
+        sum += samples[i];
+    }
+    printf("  %s min=%.1f p50=%.1f p95=%.1f p99=%.1f max=%.1f mean=%.1f us\n",
+           label,
+           samples[0] / 1000.0,
+           samples[n / 2] / 1000.0,
+           samples[(n * 95) / 100] / 1000.0,
+           samples[(n * 99) / 100] / 1000.0,
+           samples[n - 1] / 1000.0,
+           (double)sum / (double)n / 1000.0);
+}
+
 int main(int argc, char **argv) {
     const char *pdi_path = argc > 1 ? argv[1] : "build/kernels/add_one.pdi";
     const char *insts_path = argc > 2 ? argv[2] : "build/kernels/add_one_insts.bin";
@@ -360,6 +423,7 @@ int main(int argc, char **argv) {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer vkcmd = VK_NULL_HANDLE;
     VkCommandBuffer copy_cmd = VK_NULL_HANDLE;
+    VkCommandBuffer reset_cmd = VK_NULL_HANDLE;
     VkBuffer staging_buf = VK_NULL_HANDLE;
     VkDeviceMemory staging_mem = VK_NULL_HANDLE;
     void *staging_map = NULL;
@@ -578,52 +642,11 @@ int main(int argc, char **argv) {
     }
     printf("gpu fill synced\n");
 
-    build_packet(&cmd, &insts_bo, (uint32_t)(insts_size / 4), &in, &out);
-    uint32_t arg_handles[3] = { insts_bo.handle, in.handle, out.handle };
-    rc = xdna_exec(&dev, &ctx, &cmd, arg_handles, 3, &seq);
-    if (rc < 0) {
-        fprintf(stderr, "xdna_exec: %s\n", strerror(-rc));
-        goto cleanup;
-    }
-    rc = xdna_ctx_export_fd(&dev, &ctx, seq, &npu_sync_fd);
-    if (rc < 0) {
-        fprintf(stderr, "ctx export fd: %s\n", strerror(-rc));
-        goto cleanup;
-    }
-    printf("submitted seq=%" PRIu64 "\n", seq);
-
-    VkExportSemaphoreCreateInfo npu_exp_sem = {
-        .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
-        .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-    };
-    VkSemaphoreCreateInfo npu_sci = {
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-        .pNext = &npu_exp_sem,
-    };
-    if (vkCreateSemaphore(vk.dev, &npu_sci, NULL, &npu_sem) != VK_SUCCESS) {
-        fprintf(stderr, "vkCreateSemaphore (npu) failed\n");
-        goto cleanup;
-    }
-    VkImportSemaphoreFdInfoKHR imp = {
-        .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
-        .semaphore = npu_sem,
-        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-        .fd = npu_sync_fd,
-    };
-    VkResult res = vk.import_sem_fd(vk.dev, &imp);
-    if (res != VK_SUCCESS) {
-        close(npu_sync_fd);
-        npu_sync_fd = -1;
-        fprintf(stderr, "vkImportSemaphoreFdKHR failed: %d\n", res);
-        goto cleanup;
-    }
-    // SYNC_FD import may or may not consume the fd; close it only if still open
-    if (fcntl(npu_sync_fd, F_GETFD) != -1) {
-        close(npu_sync_fd);
-    }
-    npu_sync_fd = -1;
-
     if (create_staging_buf(&vk, FRAME_BYTES, &staging_buf, &staging_mem) != 0) {
+        goto cleanup;
+    }
+    if (vkMapMemory(vk.dev, staging_mem, 0, VK_WHOLE_SIZE, 0, &staging_map) != VK_SUCCESS) {
+        fprintf(stderr, "vkMapMemory (staging) failed\n");
         goto cleanup;
     }
     VkCommandBufferAllocateInfo cbai2 = {
@@ -652,6 +675,20 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
 
+    if (vkAllocateCommandBuffers(vk.dev, &cbai2, &reset_cmd) != VK_SUCCESS) {
+        fprintf(stderr, "vkAllocateCommandBuffers (reset) failed\n");
+        goto cleanup;
+    }
+    if (vkBeginCommandBuffer(reset_cmd, &bi2) != VK_SUCCESS) {
+        fprintf(stderr, "vkBeginCommandBuffer (reset) failed\n");
+        goto cleanup;
+    }
+    vkCmdFillBuffer(reset_cmd, vout.buf, 0, FRAME_BYTES, 0x00000000u);
+    if (vkEndCommandBuffer(reset_cmd) != VK_SUCCESS) {
+        fprintf(stderr, "vkEndCommandBuffer (reset) failed\n");
+        goto cleanup;
+    }
+
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo copy_si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -661,33 +698,124 @@ int main(int argc, char **argv) {
         .commandBufferCount = 1,
         .pCommandBuffers = &copy_cmd,
     };
-    if (vkQueueSubmit(vk.queue, 1, &copy_si, VK_NULL_HANDLE) != VK_SUCCESS) {
-        fprintf(stderr, "vkQueueSubmit (copy) failed\n");
-        goto cleanup;
-    }
-    if (vkQueueWaitIdle(vk.queue) != VK_SUCCESS) {
-        fprintf(stderr, "vkQueueWaitIdle failed\n");
-        goto cleanup;
+    VkSubmitInfo reset_si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &reset_cmd,
+        .signalSemaphoreCount = 1,
+        .pSignalSemaphores = &sem,
+    };
+    VkSemaphoreGetFdInfoKHR rsfdi = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+        .semaphore = sem,
+        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+    };
+
+    uint32_t arg_handles[3] = { insts_bo.handle, in.handle, out.handle };
+    uint64_t samples[LOOP_ITERS];
+    const int fds_before = count_open_fds();
+
+    for (int it = 0; it < LOOP_ITERS; it++) {
+        const uint64_t t0 = now_ns();
+
+        // Clear out to 0 on the GPU so a stale 0x42 cannot pass the check
+        if (vkQueueSubmit(vk.queue, 1, &reset_si, VK_NULL_HANDLE) != VK_SUCCESS) {
+            fprintf(stderr, "iter %d: vkQueueSubmit (reset) failed\n", it);
+            goto cleanup;
+        }
+        int reset_fd = -1;
+        if (vk.get_sem_fd(vk.dev, &rsfdi, &reset_fd) != VK_SUCCESS) {
+            fprintf(stderr, "iter %d: vkGetSemaphoreFdKHR (reset) failed\n", it);
+            goto cleanup;
+        }
+        rc = xdna_sync_import_fd(&dev, &sync, reset_fd);
+        close(reset_fd);
+        if (rc < 0) {
+            fprintf(stderr, "iter %d: reset sync import: %s\n", it, strerror(-rc));
+            goto cleanup;
+        }
+        rc = xdna_sync_wait(&dev, &sync, WAIT_TIMEOUT_NS);
+        if (rc < 0) {
+            fprintf(stderr, "iter %d: reset sync wait: %s\n", it, strerror(-rc));
+            goto cleanup;
+        }
+
+        build_packet(&cmd, &insts_bo, (uint32_t)(insts_size / 4), &in, &out);
+        rc = xdna_exec(&dev, &ctx, &cmd, arg_handles, 3, &seq);
+        if (rc < 0) {
+            fprintf(stderr, "iter %d: xdna_exec: %s\n", it, strerror(-rc));
+            goto cleanup;
+        }
+        rc = xdna_ctx_export_fd(&dev, &ctx, seq, &npu_sync_fd);
+        if (rc < 0) {
+            fprintf(stderr, "iter %d: ctx export fd: %s\n", it, strerror(-rc));
+            goto cleanup;
+        }
+
+        VkExportSemaphoreCreateInfo npu_exp_sem = {
+            .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+            .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+        };
+        VkSemaphoreCreateInfo npu_sci = {
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+            .pNext = &npu_exp_sem,
+        };
+        if (vkCreateSemaphore(vk.dev, &npu_sci, NULL, &npu_sem) != VK_SUCCESS) {
+            fprintf(stderr, "iter %d: vkCreateSemaphore (npu) failed\n", it);
+            goto cleanup;
+        }
+        VkImportSemaphoreFdInfoKHR imp = {
+            .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+            .semaphore = npu_sem,
+            .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+            .fd = npu_sync_fd,
+        };
+        VkResult res = vk.import_sem_fd(vk.dev, &imp);
+        if (res != VK_SUCCESS) {
+            close(npu_sync_fd);
+            npu_sync_fd = -1;
+            fprintf(stderr, "iter %d: vkImportSemaphoreFdKHR failed: %d\n", it, res);
+            goto cleanup;
+        }
+        // SYNC_FD import may or may not consume the fd; close it only if still open
+        if (fcntl(npu_sync_fd, F_GETFD) != -1) {
+            close(npu_sync_fd);
+        }
+        npu_sync_fd = -1;
+
+        if (vkQueueSubmit(vk.queue, 1, &copy_si, VK_NULL_HANDLE) != VK_SUCCESS) {
+            fprintf(stderr, "iter %d: vkQueueSubmit (copy) failed\n", it);
+            goto cleanup;
+        }
+        if (vkQueueWaitIdle(vk.queue) != VK_SUCCESS) {
+            fprintf(stderr, "iter %d: vkQueueWaitIdle failed\n", it);
+            goto cleanup;
+        }
+        samples[it] = now_ns() - t0;
+        vkDestroySemaphore(vk.dev, npu_sem, NULL);
+        npu_sem = VK_NULL_HANDLE;
+
+        const unsigned state = ((volatile uint32_t *)cmd.mapped)[0] & 0xFu;
+        if (state != 4) {
+            fprintf(stderr, "iter %d: command did not complete: state=%u\n", it, state);
+            goto cleanup;
+        }
+        const size_t bad = count_not((const volatile uint8_t *)staging_map, FRAME_BYTES, 0x42);
+        if (bad != 0) {
+            fprintf(stderr, "iter %d: staging verify failed: %zu/%u wrong\n", it, bad, FRAME_BYTES);
+            goto cleanup;
+        }
     }
 
-    unsigned state = ((volatile uint32_t *)cmd.mapped)[0] & 0xFu;
-    if (state != 4) {
-        fprintf(stderr, "command did not complete: state=%u\n", state);
+    const int fds_after = count_open_fds();
+    printf("verify ok: %u bytes 0x41 -> 0x42 x%d (gpu copy waited on npu fence)\n",
+           FRAME_BYTES, LOOP_ITERS);
+    print_latency("gpu fill wait -> npu -> gpu copy", samples, LOOP_ITERS);
+    printf("open fds: before=%d after=%d\n", fds_before, fds_after);
+    if (fds_after != fds_before) {
+        fprintf(stderr, "fd leak: %d -> %d\n", fds_before, fds_after);
         goto cleanup;
     }
-
-    if (vkMapMemory(vk.dev, staging_mem, 0, VK_WHOLE_SIZE, 0, &staging_map) != VK_SUCCESS) {
-        fprintf(stderr, "vkMapMemory (staging) failed\n");
-        goto cleanup;
-    }
-    size_t bad = count_not((const volatile uint8_t *)staging_map, FRAME_BYTES, 0x42);
-    vkUnmapMemory(vk.dev, staging_mem);
-    staging_map = NULL;
-    if (bad != 0) {
-        fprintf(stderr, "staging verify failed: %zu/%u wrong\n", bad, FRAME_BYTES);
-        goto cleanup;
-    }
-    printf("verify ok: %u bytes 0x41 -> 0x42 (gpu copy waited on npu fence)\n", FRAME_BYTES);
     exit_code = 0;
 
 cleanup:
@@ -699,6 +827,9 @@ cleanup:
     }
     if (vk.dev != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(vk.dev);
+    }
+    if (reset_cmd != VK_NULL_HANDLE) {
+        vkFreeCommandBuffers(vk.dev, pool, 1, &reset_cmd);
     }
     if (copy_cmd != VK_NULL_HANDLE) {
         vkFreeCommandBuffers(vk.dev, pool, 1, &copy_cmd);
