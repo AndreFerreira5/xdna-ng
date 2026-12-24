@@ -314,24 +314,25 @@ int xdna_sync_import_fd(const xdna_dev *dev, xdna_sync *sync, const int sync_fd)
     return 0;
 }
 
+static int64_t abs_timeout_ns(int64_t timeout_ns) {
+    if (timeout_ns < 0) {
+        return INT64_MAX;
+    }
+    if (timeout_ns == 0) {
+        return 0;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    return (timeout_ns > INT64_MAX - now_ns) ? INT64_MAX : now_ns + timeout_ns;
+}
+
 int xdna_sync_wait(const xdna_dev *dev, const xdna_sync *sync, int64_t timeout_ns) {
     if (!dev || dev->fd < 0 || sync == NULL || sync->handle == 0) return -EINVAL;
 
-    int64_t abs_ns;
-    if (timeout_ns < 0) {
-        abs_ns = INT64_MAX;
-    } else if (timeout_ns == 0) {
-        abs_ns = 0;
-    } else {
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        const int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-        abs_ns = (timeout_ns > INT64_MAX - now_ns) ? INT64_MAX : now_ns + timeout_ns;
-    }
-
     struct drm_syncobj_wait sw = {
         .handles = (uintptr_t)&sync->handle,
-        .timeout_nsec = abs_ns,
+        .timeout_nsec = abs_timeout_ns(timeout_ns),
         .count_handles = 1,
         .flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
     };
@@ -458,5 +459,26 @@ int xdna_exec(const xdna_dev *dev, const xdna_ctx *ctx, const xdna_bo *cmd_bo,
     if (seq != NULL) {
         *seq = ec.seq;
     }
+    return 0;
+}
+
+int xdna_ctx_wait(const xdna_dev *dev, const xdna_ctx *ctx, uint64_t seq, int64_t timeout_ns) {
+    if (dev == NULL || dev->fd < 0 || ctx == NULL ||
+        ctx->handle == AMDXDNA_INVALID_CTX_HANDLE || ctx->syncobj == 0) {
+        return -EINVAL;
+    }
+
+    struct drm_syncobj_timeline_wait tw = {
+        .handles = (uintptr_t)&ctx->syncobj,
+        .points = (uintptr_t)&seq,
+        .timeout_nsec = abs_timeout_ns(timeout_ns),
+        .count_handles = 1,
+        .flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &tw) == -1) {
+        return -errno;
+    }
+
     return 0;
 }

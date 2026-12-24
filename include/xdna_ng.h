@@ -61,6 +61,11 @@ int xdna_ctx_create(const xdna_dev *dev, uint32_t num_tiles, xdna_ctx *out);
 int xdna_ctx_config_pdi(const xdna_dev *dev, const xdna_ctx *ctx, const xdna_bo *pdi_bo);
 int xdna_ctx_destroy(const xdna_dev *dev, xdna_ctx *ctx);
 
+/* Wait for the job that returned seq from xdna_exec. timeout_ns < 0 waits
+ * forever, >= 0 is a relative timeout in nanoseconds. Point 0 waits for the
+ * syncobj's chain head, so it also waits for jobs queued after it. */
+int xdna_ctx_wait(const xdna_dev *dev, const xdna_ctx *ctx, uint64_t seq, int64_t timeout_ns);
+
 int xdna_exec(const xdna_dev *dev, const xdna_ctx *ctx, const xdna_bo *cmd_bo, const uint32_t *arg_bo_handles,
               uint32_t arg_count, uint64_t *seq);
 
