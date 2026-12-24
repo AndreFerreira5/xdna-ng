@@ -431,3 +431,32 @@ int xdna_ctx_destroy(const xdna_dev *dev, xdna_ctx *ctx) {
     *ctx = (xdna_ctx){0};
     return 0;
 }
+
+int xdna_exec(const xdna_dev *dev, const xdna_ctx *ctx, const xdna_bo *cmd_bo,
+              const uint32_t *arg_bo_handles, uint32_t arg_count, uint64_t *seq
+) {
+    if (dev == NULL || dev->fd < 0 || ctx == NULL ||
+        ctx->handle == AMDXDNA_INVALID_CTX_HANDLE ||
+        cmd_bo == NULL || cmd_bo->handle == AMDXDNA_INVALID_BO_HANDLE ||
+        (arg_count > 0 && arg_bo_handles == NULL)) {
+        return -EINVAL;
+    }
+
+    struct amdxdna_drm_exec_cmd ec = {
+        .hwctx = ctx->handle,
+        .type = AMDXDNA_CMD_SUBMIT_EXEC_BUF,
+        .cmd_handles = cmd_bo->handle,
+        .cmd_count = 1,
+        .args = (uintptr_t)arg_bo_handles,
+        .arg_count = arg_count,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_AMDXDNA_EXEC_CMD, &ec) == -1) {
+        return -errno;
+    }
+
+    if (seq != NULL) {
+        *seq = ec.seq;
+    }
+    return 0;
+}
