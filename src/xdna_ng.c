@@ -444,6 +444,28 @@ int xdna_ctx_destroy(const xdna_dev *dev, xdna_ctx *ctx) {
     return 0;
 }
 
+int xdna_ctx_export_fd(const xdna_dev *dev, const xdna_ctx *ctx, uint64_t seq, int *sync_fd) {
+    if (dev == NULL || dev->fd < 0 || ctx == NULL || ctx->handle == AMDXDNA_INVALID_CTX_HANDLE || ctx->syncobj == 0 || sync_fd == NULL) {
+        return -EINVAL;
+    }
+    *sync_fd = -1;
+
+    struct drm_syncobj_handle h = {
+        .handle = ctx->syncobj,
+        .flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE |
+                 DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_TIMELINE,
+        .fd = -1,
+        .point = seq,
+    };
+
+    if (ioctl(dev->fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &h) == -1) {
+        return -errno;
+    }
+
+    *sync_fd = h.fd;
+    return 0;
+}
+
 int xdna_exec(const xdna_dev *dev, const xdna_ctx *ctx, const xdna_bo *cmd_bo,
               const uint32_t *arg_bo_handles, uint32_t arg_count, uint64_t *seq
 ) {

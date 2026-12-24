@@ -65,6 +65,9 @@ int xdna_ctx_destroy(const xdna_dev *dev, xdna_ctx *ctx);
  * forever, >= 0 is a relative timeout in nanoseconds. Point 0 waits for the
  * syncobj's chain head, so it also waits for jobs queued after it. */
 int xdna_ctx_wait(const xdna_dev *dev, const xdna_ctx *ctx, uint64_t seq, int64_t timeout_ns);
+/* Export the completion fence for job seq as a sync_file fd. Caller owns the fd.
+ * Point 0 exports the syncobj's current chain head. */
+int xdna_ctx_export_fd(const xdna_dev *dev, const xdna_ctx *ctx, uint64_t seq, int *sync_fd);
 
 int xdna_exec(const xdna_dev *dev, const xdna_ctx *ctx, const xdna_bo *cmd_bo, const uint32_t *arg_bo_handles,
               uint32_t arg_count, uint64_t *seq);
