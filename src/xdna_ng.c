@@ -151,12 +151,48 @@ int xdna_bo_mmap(const xdna_dev *dev, xdna_bo *bo) {
         return 0;
     }
 
-    void *p = mmap(NULL, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED, dev->fd, (off_t)bo->map_offset);
-    if (p == MAP_FAILED) {
-        return -errno;
+    void *p;
+    if (bo->type == AMDXDNA_BO_DEV_HEAP) {
+        // CREATE_HWCTX rejects the dev heap unless it is mapped at a 64 MiB aligned address, so reserve a range and overmap the slice
+        const uint64_t align = 64ull * 1024ull * 1024ull;
+        const size_t span = bo->size + align;
+        uint8_t *res = mmap(NULL, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (res == MAP_FAILED) {
+            return -errno;
+        }
+        const uintptr_t base = ((uintptr_t)res + align - 1) & ~(uintptr_t)(align - 1);
+        const size_t head = base - (uintptr_t)res;
+        const size_t tail = (uintptr_t)res + span - (base + bo->size);
+        if (head > 0) {
+            munmap(res, head);
+        }
+        if (tail > 0) {
+            munmap((void *)(base + bo->size), tail);
+        }
+        p = mmap((void *)base, bo->size, PROT_READ | PROT_WRITE,
+                 MAP_SHARED | MAP_FIXED, dev->fd, (off_t)bo->map_offset);
+        if (p == MAP_FAILED) {
+            munmap((void *)base, bo->size);
+            return -errno;
+        }
+    } else {
+        p = mmap(NULL, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED, dev->fd, (off_t)bo->map_offset);
+        if (p == MAP_FAILED) {
+            return -errno;
+        }
     }
 
     bo->mapped = p;
+
+    // after mmap, GET_BO_INFO reports the host VA as xdna_addr for SHMEM BOs (the address the NPU uses through SVA)
+    // DEV BOs keep their heap address
+    const int rc = query_bo_info(dev, bo);
+    if (rc != 0) {
+        munmap(bo->mapped, bo->size);
+        bo->mapped = NULL;
+        return rc;
+    }
+
     return 0;
 }
 
