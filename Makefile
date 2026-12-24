@@ -7,9 +7,12 @@ build/info: src/xdna_ng.c src/main.c include/xdna_ng.h
 	mkdir -p build
 	$(CC) $(CFLAGS) src/xdna_ng.c src/main.c -o $@
 
-build/bench_handoff: src/xdna_ng.c src/bench_handoff.c include/xdna_ng.h
+build/bench_handoff: src/xdna_ng.c tests/bench_handoff.c include/xdna_ng.h
 	mkdir -p build
-	$(CC) $(CFLAGS) src/xdna_ng.c src/bench_handoff.c -o $@ -lvulkan
+	$(CC) $(CFLAGS) src/xdna_ng.c tests/bench_handoff.c -o $@ -lvulkan
+
+test-bench-handoff: build/bench_handoff
+	./build/bench_handoff
 
 build/test_xdna: src/xdna_ng.c tests/test_xdna.c include/xdna_ng.h
 	mkdir -p build
@@ -28,4 +31,4 @@ test-kernel: build/test_run_kernel
 clean:
 	rm -rf build
 
-.PHONY: all test test-kernel clean
+.PHONY: all test test-kernel test-bench-handoff clean
