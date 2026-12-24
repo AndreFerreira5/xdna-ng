@@ -1,0 +1,16 @@
+[project]
+name = "xdna-ng-kernels"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "mlir-aie",
+    "llvm-aie",
+    "numpy",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+mlir-aie = { url = "https://github.com/Xilinx/mlir-aie/releases/download/latest-wheels-5/mlir_aie-1.5.1.dev74%2Bg399549b-cp312-cp312-manylinux_2_35_x86_64.whl" }
+llvm-aie = { url = "https://github.com/Xilinx/llvm-aie/releases/download/nightly/llvm_aie-23.0.0.2026122001%2B18182dce-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" }
