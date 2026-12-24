@@ -28,7 +28,14 @@ build/test_run_kernel: src/xdna_ng.c tests/test_run_kernel.c include/xdna_ng.h
 test-kernel: build/test_run_kernel
 	./build/test_run_kernel
 
+build/bench_kernel: src/xdna_ng.c tests/bench_kernel.c include/xdna_ng.h
+	mkdir -p build
+	$(CC) $(CFLAGS) src/xdna_ng.c tests/bench_kernel.c -o $@
+
+bench-kernel: build/bench_kernel
+	./build/bench_kernel
+
 clean:
 	rm -rf build
 
-.PHONY: all test test-kernel test-bench-handoff clean
+.PHONY: all test test-kernel test-bench-handoff bench-kernel clean
