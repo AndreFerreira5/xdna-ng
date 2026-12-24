@@ -13,7 +13,7 @@ Linux zero-copy bridge (`Vulkan` ↔ `amdxdna`) offloading temporal upscaling an
 
 AMD APU systems comprise shared system memory used by both the GPU and NPU but the kernel drivers cannot directly access
 each other's allocations. `xdna-ng` exports Vulkan buffers as `dma-buf` file descriptors, imports them into `amdxdna`, 
-and passes GPU completion fences across as `sync_file` / `drm_syncobj` handles through copying frames through the CPU. 
+and passes GPU completion fences across as `sync_file` / `drm_syncobj` handles without copying frames through the CPU. 
 This allows division of work in gaming scenarios, for example, where the GPU only executes graphical work and the NPU 
 only executes neural work, improving work efficiency, lowering frame times, and thus improving FPS.
 
@@ -23,10 +23,12 @@ Developed and tested on a Strix Halo laptop running Gentoo Linux `7.3.5`.
 
 Done:
 - C11 `amdxdna` DRM wrapper (`xdna_open`, `xdna_query_info`, `dma-buf` BO import/close, `sync_file` to `drm_syncobj` import and wait)
+- Hardware context creation, PDI load, and raw `ERT_START_CU` command submission
 - Vulkan handoff latency benchmark (`bench_handoff`) to prove feasibility
+- Raw-ioctl `add_one` kernel execution test (`make test-kernel`)
 
 Planned:
-- `amdxdna` hardware context creation, command submission, and an MLIR-AIE / IRON INT8 U-Net benchmark (target: <= 2.5 ms round-trip)
+- MLIR-AIE / IRON INT8 U-Net benchmark (target: <= 2.5 ms round-trip)
 - INT8 temporal upscaling, async frame generation, and RT/GI denoising (Arm NSS / NFRU baselines)
 
 ## Benchmarks
@@ -52,4 +54,6 @@ Needs Linux `amdxdna` kernel headers (`<drm/amdxdna_accel.h>`), a C11 compiler, 
 make
 ./build/info # query XDNA 2 info (topology, clocks, firmware)
 ./build/bench_handoff # run Vulkan dma-buf + sync_file -> amdxdna benchmark
+make test # library guards and BO/sync roundtrip
+make test-kernel # run build/kernels/add_one.* on the NPU (0x41 -> 0x42)
 ```
