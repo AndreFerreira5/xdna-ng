@@ -17,14 +17,14 @@ static int query_bo_info(const xdna_dev *dev, xdna_bo *bo);
 
 int xdna_open(xdna_dev *dev, const char *path) {
     if (dev == NULL) return -EINVAL;
+    dev->fd = -1;
 
     // if path is provided use it
     if (path != NULL) {
         const int fd = open(path, O_RDWR | O_CLOEXEC);
 
-        // if open can't open the provided path propagate its errno up
+        // if open() can't open the provided path propagate its errno up
         if (fd < 0) {
-            dev->fd = -1;
             return -errno;
         }
 
