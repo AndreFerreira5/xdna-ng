@@ -51,6 +51,12 @@ static void test_guards(void) {
     CHECK(xdna_ctx_wait(&bad, &ctx, 0, 0) == -EINVAL);
     CHECK(xdna_ctx_wait(&fake, &ctx, 0, 0) == -EINVAL);
     CHECK(xdna_ctx_wait(&fake, NULL, 0, 0) == -EINVAL);
+
+    int sync_fd = -1;
+    CHECK(xdna_ctx_export_fd(&bad, &ctx, 0, &sync_fd) == -EINVAL);
+    CHECK(xdna_ctx_export_fd(&fake, &ctx, 0, &sync_fd) == -EINVAL);
+    CHECK(xdna_ctx_export_fd(&fake, NULL, 0, &sync_fd) == -EINVAL);
+    CHECK(xdna_ctx_export_fd(&fake, &ctx, 0, NULL) == -EINVAL);
 }
 
 static void test_bo_roundtrip(const xdna_dev *dev, const char *label, uint32_t type, uint64_t size) {
