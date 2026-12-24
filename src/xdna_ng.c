@@ -417,7 +417,7 @@ int xdna_ctx_destroy(const xdna_dev *dev, xdna_ctx *ctx) {
     if (ctx->handle == AMDXDNA_INVALID_CTX_HANDLE) {
         return 0;
     }
-    if (dev == NULL || dev->fd < 0 || ctx->handle == AMDXDNA_INVALID_CTX_HANDLE) {
+    if (dev == NULL || dev->fd < 0) {
         return -EINVAL;
     }
 
@@ -427,6 +427,17 @@ int xdna_ctx_destroy(const xdna_dev *dev, xdna_ctx *ctx) {
 
     if (ioctl(dev->fd, DRM_IOCTL_AMDXDNA_DESTROY_HWCTX, &dh) == -1) {
         return -errno;
+    }
+
+    // the hwctx handed us a syncobj handle in our drm file
+    // DESTROY_HWCTX only drops the driver's reference, so release our handle too
+    if (ctx->syncobj != 0) {
+        struct drm_syncobj_destroy sd = {
+            .handle = ctx->syncobj,
+        };
+        if (ioctl(dev->fd, DRM_IOCTL_SYNCOBJ_DESTROY, &sd) == -1) {
+            return -errno;
+        }
     }
 
     *ctx = (xdna_ctx){0};
