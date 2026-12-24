@@ -11,6 +11,7 @@
 
 #include <drm/amdxdna_accel.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,6 +33,7 @@ typedef struct {
     uint32_t qfamily;
     PFN_vkGetMemoryFdKHR get_mem_fd;
     PFN_vkGetSemaphoreFdKHR get_sem_fd;
+    PFN_vkImportSemaphoreFdKHR import_sem_fd;
 } vk_ctx;
 
 typedef struct {
@@ -148,8 +150,9 @@ static int vk_init(vk_ctx *vk) {
     vkGetDeviceQueue(vk->dev, qfamily, 0, &vk->queue);
     vk->get_mem_fd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(vk->dev, "vkGetMemoryFdKHR");
     vk->get_sem_fd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(vk->dev, "vkGetSemaphoreFdKHR");
-    if (vk->get_mem_fd == NULL || vk->get_sem_fd == NULL) {
-        fprintf(stderr, "vkGetMemoryFdKHR/vkGetSemaphoreFdKHR missing\n");
+    vk->import_sem_fd = (PFN_vkImportSemaphoreFdKHR)vkGetDeviceProcAddr(vk->dev, "vkImportSemaphoreFdKHR");
+    if (vk->get_mem_fd == NULL || vk->get_sem_fd == NULL || vk->import_sem_fd == NULL) {
+        fprintf(stderr, "vk external fd entry points missing\n");
         return 1;
     }
     return 0;
@@ -224,6 +227,42 @@ static int create_ext_buf(vk_ctx *vk, VkDeviceSize size, ext_buf *out) {
         return 1;
     }
     out->size = req.size;
+    return 0;
+}
+
+static int create_staging_buf(vk_ctx *vk, VkDeviceSize size, VkBuffer *buf, VkDeviceMemory *mem) {
+    VkBufferCreateInfo bci = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = size,
+        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (vkCreateBuffer(vk->dev, &bci, NULL, buf) != VK_SUCCESS) {
+        fprintf(stderr, "vkCreateBuffer (staging) failed\n");
+        return 1;
+    }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(vk->dev, *buf, &req);
+    const uint32_t mem_index = find_mem_type(vk->apu, req.memoryTypeBits,
+                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mem_index == UINT32_MAX) {
+        fprintf(stderr, "no host-visible coherent memory type (staging)\n");
+        return 1;
+    }
+    VkMemoryAllocateInfo mai = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = req.size,
+        .memoryTypeIndex = mem_index,
+    };
+    if (vkAllocateMemory(vk->dev, &mai, NULL, mem) != VK_SUCCESS) {
+        fprintf(stderr, "vkAllocateMemory (staging) failed\n");
+        return 1;
+    }
+    if (vkBindBufferMemory(vk->dev, *buf, *mem, 0) != VK_SUCCESS) {
+        fprintf(stderr, "vkBindBufferMemory (staging) failed\n");
+        return 1;
+    }
     return 0;
 }
 
@@ -317,9 +356,14 @@ int main(int argc, char **argv) {
     ext_buf vin = { .dmabuf_fd = -1 };
     ext_buf vout = { .dmabuf_fd = -1 };
     VkSemaphore sem = VK_NULL_HANDLE;
+    VkSemaphore npu_sem = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer vkcmd = VK_NULL_HANDLE;
-    void *out_vk_map = NULL;
+    VkCommandBuffer copy_cmd = VK_NULL_HANDLE;
+    VkBuffer staging_buf = VK_NULL_HANDLE;
+    VkDeviceMemory staging_mem = VK_NULL_HANDLE;
+    void *staging_map = NULL;
+    int npu_sync_fd = -1;
     uint8_t *pdi = NULL;
     uint8_t *insts = NULL;
     size_t pdi_size = 0;
@@ -541,52 +585,132 @@ int main(int argc, char **argv) {
         fprintf(stderr, "xdna_exec: %s\n", strerror(-rc));
         goto cleanup;
     }
-    rc = xdna_ctx_wait(&dev, &ctx, seq, WAIT_TIMEOUT_NS);
+    rc = xdna_ctx_export_fd(&dev, &ctx, seq, &npu_sync_fd);
     if (rc < 0) {
-        fprintf(stderr, "ctx wait: %s\n", strerror(-rc));
+        fprintf(stderr, "ctx export fd: %s\n", strerror(-rc));
         goto cleanup;
     }
+    printf("submitted seq=%" PRIu64 "\n", seq);
+
+    VkExportSemaphoreCreateInfo npu_exp_sem = {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+    };
+    VkSemaphoreCreateInfo npu_sci = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+        .pNext = &npu_exp_sem,
+    };
+    if (vkCreateSemaphore(vk.dev, &npu_sci, NULL, &npu_sem) != VK_SUCCESS) {
+        fprintf(stderr, "vkCreateSemaphore (npu) failed\n");
+        goto cleanup;
+    }
+    VkImportSemaphoreFdInfoKHR imp = {
+        .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+        .semaphore = npu_sem,
+        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+        .fd = npu_sync_fd,
+    };
+    VkResult res = vk.import_sem_fd(vk.dev, &imp);
+    if (res != VK_SUCCESS) {
+        close(npu_sync_fd);
+        npu_sync_fd = -1;
+        fprintf(stderr, "vkImportSemaphoreFdKHR failed: %d\n", res);
+        goto cleanup;
+    }
+    // SYNC_FD import may or may not consume the fd; close it only if still open
+    if (fcntl(npu_sync_fd, F_GETFD) != -1) {
+        close(npu_sync_fd);
+    }
+    npu_sync_fd = -1;
+
+    if (create_staging_buf(&vk, FRAME_BYTES, &staging_buf, &staging_mem) != 0) {
+        goto cleanup;
+    }
+    VkCommandBufferAllocateInfo cbai2 = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1,
+    };
+    if (vkAllocateCommandBuffers(vk.dev, &cbai2, &copy_cmd) != VK_SUCCESS) {
+        fprintf(stderr, "vkAllocateCommandBuffers (copy) failed\n");
+        goto cleanup;
+    }
+    VkCommandBufferBeginInfo bi2 = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    };
+    if (vkBeginCommandBuffer(copy_cmd, &bi2) != VK_SUCCESS) {
+        fprintf(stderr, "vkBeginCommandBuffer (copy) failed\n");
+        goto cleanup;
+    }
+    VkBufferCopy region = {
+        .size = FRAME_BYTES,
+    };
+    vkCmdCopyBuffer(copy_cmd, vout.buf, staging_buf, 1, &region);
+    if (vkEndCommandBuffer(copy_cmd) != VK_SUCCESS) {
+        fprintf(stderr, "vkEndCommandBuffer (copy) failed\n");
+        goto cleanup;
+    }
+
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo copy_si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount = 1,
+        .pWaitSemaphores = &npu_sem,
+        .pWaitDstStageMask = &wait_stage,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &copy_cmd,
+    };
+    if (vkQueueSubmit(vk.queue, 1, &copy_si, VK_NULL_HANDLE) != VK_SUCCESS) {
+        fprintf(stderr, "vkQueueSubmit (copy) failed\n");
+        goto cleanup;
+    }
+    if (vkQueueWaitIdle(vk.queue) != VK_SUCCESS) {
+        fprintf(stderr, "vkQueueWaitIdle failed\n");
+        goto cleanup;
+    }
+
     unsigned state = ((volatile uint32_t *)cmd.mapped)[0] & 0xFu;
     if (state != 4) {
         fprintf(stderr, "command did not complete: state=%u\n", state);
         goto cleanup;
     }
-    printf("submitted seq=%" PRIu64 "\n", seq);
 
-    flush_range(out.mapped, FRAME_BYTES);
-    const volatile uint8_t *npu_map = out.mapped;
-    size_t bad_npu = count_not(npu_map, FRAME_BYTES, 0x42);
-    if (bad_npu != 0) {
-        fprintf(stderr, "npu mapping verify failed: %zu/%u wrong\n", bad_npu, FRAME_BYTES);
+    if (vkMapMemory(vk.dev, staging_mem, 0, VK_WHOLE_SIZE, 0, &staging_map) != VK_SUCCESS) {
+        fprintf(stderr, "vkMapMemory (staging) failed\n");
         goto cleanup;
     }
-
-    if (vkMapMemory(vk.dev, vout.mem, 0, VK_WHOLE_SIZE, 0, &out_vk_map) != VK_SUCCESS) {
-        fprintf(stderr, "vkMapMemory failed\n");
+    size_t bad = count_not((const volatile uint8_t *)staging_map, FRAME_BYTES, 0x42);
+    vkUnmapMemory(vk.dev, staging_mem);
+    staging_map = NULL;
+    if (bad != 0) {
+        fprintf(stderr, "staging verify failed: %zu/%u wrong\n", bad, FRAME_BYTES);
         goto cleanup;
     }
-    size_t bad_vk = count_not((const volatile uint8_t *)out_vk_map, FRAME_BYTES, 0x42);
-    vkUnmapMemory(vk.dev, vout.mem);
-    out_vk_map = NULL;
-    if (bad_vk != 0) {
-        fprintf(stderr, "vk mapping verify failed: %zu/%u wrong\n", bad_vk, FRAME_BYTES);
-        goto cleanup;
-    }
-    printf("verify ok: %u bytes 0x41 -> 0x42 (npu and vk mapping)\n", FRAME_BYTES);
+    printf("verify ok: %u bytes 0x41 -> 0x42 (gpu copy waited on npu fence)\n", FRAME_BYTES);
     exit_code = 0;
 
 cleanup:
-    if (out_vk_map != NULL) {
-        vkUnmapMemory(vk.dev, vout.mem);
+    if (npu_sync_fd >= 0) {
+        close(npu_sync_fd);
+    }
+    if (staging_map != NULL) {
+        vkUnmapMemory(vk.dev, staging_mem);
     }
     if (vk.dev != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(vk.dev);
+    }
+    if (copy_cmd != VK_NULL_HANDLE) {
+        vkFreeCommandBuffers(vk.dev, pool, 1, &copy_cmd);
     }
     if (vkcmd != VK_NULL_HANDLE) {
         vkFreeCommandBuffers(vk.dev, pool, 1, &vkcmd);
     }
     if (pool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(vk.dev, pool, NULL);
+    }
+    if (npu_sem != VK_NULL_HANDLE) {
+        vkDestroySemaphore(vk.dev, npu_sem, NULL);
     }
     if (sem != VK_NULL_HANDLE) {
         vkDestroySemaphore(vk.dev, sem, NULL);
@@ -609,6 +733,8 @@ cleanup:
         close(vout.dmabuf_fd);
     }
     if (vk.dev != VK_NULL_HANDLE) {
+        if (staging_buf != VK_NULL_HANDLE) vkDestroyBuffer(vk.dev, staging_buf, NULL);
+        if (staging_mem != VK_NULL_HANDLE) vkFreeMemory(vk.dev, staging_mem, NULL);
         if (vin.buf != VK_NULL_HANDLE) vkDestroyBuffer(vk.dev, vin.buf, NULL);
         if (vin.mem != VK_NULL_HANDLE) vkFreeMemory(vk.dev, vin.mem, NULL);
         if (vout.buf != VK_NULL_HANDLE) vkDestroyBuffer(vk.dev, vout.buf, NULL);
