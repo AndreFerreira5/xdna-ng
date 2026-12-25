@@ -42,7 +42,14 @@ build/test_dmabuf_kernel: src/xdna_ng.c tests/test_dmabuf_kernel.c include/xdna_
 test-dmabuf-kernel: build/test_dmabuf_kernel
 	./build/test_dmabuf_kernel
 
+build/test_conv1x1: src/xdna_ng.c tests/test_conv1x1.c include/xdna_ng.h
+	mkdir -p build
+	$(CC) $(CFLAGS) src/xdna_ng.c tests/test_conv1x1.c -o $@
+
+test-conv1x1: build/test_conv1x1
+	./build/test_conv1x1
+
 clean:
 	rm -rf build
 
-.PHONY: all test test-kernel test-bench-handoff bench-kernel test-dmabuf-kernel clean
+.PHONY: all test test-kernel test-bench-handoff bench-kernel test-dmabuf-kernel test-conv1x1 clean
