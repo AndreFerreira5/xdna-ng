@@ -17,6 +17,8 @@
 #define TILE_C_BYTES  (64u * 32u)
 #define CMD_BO_SIZE   4096u
 #define WAIT_NS       2000000000LL
+#define WARMUP        50
+#define ITERS         1000
 
 static void flush_range(const void *p, size_t len) {
     uintptr_t start = (uintptr_t)p & ~(uintptr_t)63;
@@ -55,6 +57,11 @@ static int64_t now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
 }
 
 static void cpu_ref_tile(const int8_t *A, const int8_t *B, int8_t *C) {
@@ -241,8 +248,8 @@ int main(int argc, char **argv) {
     printf("conv1x1 (%u cols) verify OK: %zu bytes bit-exact (cold=%.1f us)\n",
            n_cols, full_c_bytes, (double)(t1 - t0) / 1000.0);
 
-    // Warm timing (50 warmup + 200 iters)
-    for (int i = 0; i < 50; i++) {
+    // Warm timing (50 warmup + 1000 iters)
+    for (int i = 0; i < WARMUP; i++) {
         pkt[0] = (3u << 28) | (0u << 23) | (16u << 12) | 1u;
         flush_range(pkt, 64);
         if (xdna_exec(&dev, &ctx, &cmd, handles, 4, &seq) < 0 ||
@@ -251,8 +258,10 @@ int main(int argc, char **argv) {
             goto cleanup;
         }
     }
-    int64_t w0 = now_ns();
-    for (int i = 0; i < 200; i++) {
+    uint64_t samples[ITERS];
+    double sum_ns = 0.0;
+    for (int i = 0; i < ITERS; i++) {
+        int64_t w0 = now_ns();
         pkt[0] = (3u << 28) | (0u << 23) | (16u << 12) | 1u;
         flush_range(pkt, 64);
         if (xdna_exec(&dev, &ctx, &cmd, handles, 4, &seq) < 0 ||
@@ -260,13 +269,19 @@ int main(int argc, char **argv) {
             fprintf(stderr, "warm iter %d failed\n", i);
             goto cleanup;
         }
+        samples[i] = (uint64_t)(now_ns() - w0);
+        sum_ns += (double)samples[i];
     }
-    int64_t w1 = now_ns();
-    double mean_us = (double)(w1 - w0) / 1000.0 / 200.0;
+    qsort(samples, ITERS, sizeof(samples[0]), cmp_u64);
+    double p50_us = (double)samples[ITERS / 2] / 1e3;
     double ops = (double)n_layers * (double)n_tiles * 64.0 * 32.0 * 32.0 * 2.0; // MAC = 2 ops
-    double gbps = (double)(full_a_bytes + full_c_bytes) / (mean_us * 1e3);
-    printf("conv1x1 (%u cols x %u layers) warm (200 iters): mean=%.1f us (%.3f ms) | %.2f TOPS | %.1f GB/s DDR\n",
-           n_cols, n_layers, mean_us, mean_us / 1000.0, ops / (mean_us * 1e6), gbps);
+    double gbps = (double)(full_a_bytes + full_c_bytes) / (p50_us * 1e3);
+    printf("conv1x1 (%u cols x %u layers) warm (%d iters): "
+           "min=%.1f  p50=%.1f  p95=%.1f  p99=%.1f  max=%.1f  mean=%.1f us (%.3f ms p50) | %.2f TOPS | %.1f GB/s DDR\n",
+           n_cols, n_layers, ITERS,
+           (double)samples[0] / 1e3, p50_us, (double)samples[ITERS * 95 / 100] / 1e3,
+           (double)samples[ITERS * 99 / 100] / 1e3, (double)samples[ITERS - 1] / 1e3,
+           sum_ns / (double)ITERS / 1e3, p50_us / 1e3, ops / (p50_us * 1e6), gbps);
     exit_code = 0;
 
 cleanup:

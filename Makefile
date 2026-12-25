@@ -55,7 +55,21 @@ test-conv1x1-8col: build/test_conv1x1
 test-conv1x1-pipe4: build/test_conv1x1
 	./build/test_conv1x1 build/kernels/conv1x1_pipe4.pdi build/kernels/conv1x1_pipe4_insts.bin 8 8192 4
 
+build/test_conv3x3: src/xdna_ng.c tests/test_conv3x3.c include/xdna_ng.h
+	mkdir -p build
+	$(CC) $(CFLAGS) src/xdna_ng.c tests/test_conv3x3.c -o $@
+
+test-conv3x3-8col: build/test_conv3x3
+	./build/test_conv3x3
+
+build/bench_gate: src/xdna_ng.c tests/bench_gate.c include/xdna_ng.h
+	mkdir -p build
+	$(CC) $(CFLAGS) src/xdna_ng.c tests/bench_gate.c -o $@ -lvulkan
+
+bench-gate: build/bench_gate
+	./build/bench_gate
+
 clean:
 	rm -rf build
 
-.PHONY: all test test-kernel test-bench-handoff bench-kernel test-dmabuf-kernel test-conv1x1 test-conv1x1-8col test-conv1x1-pipe4 clean
+.PHONY: all test test-kernel test-bench-handoff bench-kernel test-dmabuf-kernel test-conv1x1 test-conv1x1-8col test-conv1x1-pipe4 test-conv3x3-8col bench-gate clean
