@@ -58,7 +58,7 @@ so moving the submission to a dedicated async compute queue avoided that stall a
 | Workload | Load | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Throughput |
 |---|---|---:|---:|---:|---:|---|
 | 4-layer `conv1x1` pipeline (`conv1x1_pipe4`) | Idle | 0.540 ± 0.002 | 0.559 ± 0.005 | 0.574 ± 0.005 | 1.256 | 7.95 TOPS, 62.1 GB/s |
-| `conv3x3` 32x32 (`conv3x3_8col`) | Idle | 0.713 ± 0.001 | 0.736 ± 0.004 | 0.7measuring pure sync overhead without NPU compute49 ± 0.004 | 2.991 | 13.56 TOPS, 63.3 GB/s |
+| `conv3x3` 32x32 (`conv3x3_8col`) | Idle | 0.713 ± 0.001 | 0.736 ± 0.004 | 0.749 ± 0.004 | 2.991 | 13.56 TOPS, 63.3 GB/s |
 | Full round-trip (`bench_gate`, 4-layer NPU) | Idle | 0.634 ± 0.001 | 0.673 ± 0.002 | 0.724 ± 0.007 | 3.515 | 58.0 GB/s |
 | 4-layer `conv1x1` pipeline (`conv1x1_pipe4`) | 99% GPU | 0.806 ± 0.008 | 0.929 ± 0.010 | 0.991 ± 0.014 | 1.538 | 5.33 TOPS, 41.6 GB/s |
 | `conv3x3` 32x32 (`conv3x3_8col`) | 99% GPU | 1.020 ± 0.008 | 1.149 ± 0.002 | 1.206 ± 0.011 | 1.984 | 9.48 TOPS, 44.2 GB/s |
