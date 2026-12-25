@@ -12,12 +12,9 @@
 #include <time.h>
 
 #define DEV_HEAP_SIZE (64u * 1024u * 1024u)
-#define N_TILES       4u
 #define TILE_A_BYTES  (64u * 32u)
 #define TILE_B_BYTES  (32u * 32u)
 #define TILE_C_BYTES  (64u * 32u)
-#define FULL_A_BYTES  (N_TILES * TILE_A_BYTES)
-#define FULL_C_BYTES  (N_TILES * TILE_C_BYTES)
 #define CMD_BO_SIZE   4096u
 #define WAIT_NS       2000000000LL
 
@@ -95,15 +92,23 @@ static void cpu_ref_tile(const int8_t *A, const int8_t *B, int8_t *C) {
 int main(int argc, char **argv) {
     const char *pdi_path = argc > 1 ? argv[1] : "build/kernels/conv1x1.pdi";
     const char *insts_path = argc > 2 ? argv[2] : "build/kernels/conv1x1_insts.bin";
+    const uint32_t n_cols = argc > 3 ? (uint32_t)strtoul(argv[3], NULL, 10) : 1u;
+    const uint32_t n_tiles = argc > 4 ? (uint32_t)strtoul(argv[4], NULL, 10) : 4u;
+    const uint32_t n_layers = argc > 5 ? (uint32_t)strtoul(argv[5], NULL, 10) : 1u;
+    const size_t full_a_bytes = (size_t)n_tiles * TILE_A_BYTES;
+    const size_t full_b_bytes = (size_t)n_layers * TILE_B_BYTES;
+    const size_t full_c_bytes = (size_t)n_tiles * TILE_C_BYTES;
 
     uint8_t *pdi = NULL, *insts = NULL;
     size_t pdi_size = 0, insts_size = 0;
-    int8_t expected[FULL_C_BYTES];
+    int8_t *expected = malloc(full_c_bytes);
     xdna_dev dev = { .fd = -1 };
     xdna_bo heap = {0}, pdi_bo = {0}, insts_bo = {0};
     xdna_bo bo_a = {0}, bo_b = {0}, bo_c = {0}, cmd = {0};
     xdna_ctx ctx = {0};
     int exit_code = 1;
+
+    if (!expected) { fprintf(stderr, "oom\n"); goto cleanup; }
 
     int rc = read_file(pdi_path, &pdi, &pdi_size);
     if (rc < 0) { fprintf(stderr, "pdi %s: %s\n", pdi_path, strerror(-rc)); goto cleanup; }
@@ -116,7 +121,7 @@ int main(int argc, char **argv) {
     rc = xdna_bo_alloc(&dev, AMDXDNA_BO_DEV_HEAP, DEV_HEAP_SIZE, &heap);
     if (rc < 0 || xdna_bo_mmap(&dev, &heap) < 0) { fprintf(stderr, "dev heap failed\n"); goto cleanup; }
 
-    rc = xdna_ctx_create(&dev, 4, &ctx);
+    rc = xdna_ctx_create(&dev, n_cols * 4u, &ctx);
     if (rc < 0) { fprintf(stderr, "ctx create: %s\n", strerror(-rc)); goto cleanup; }
 
     rc = xdna_bo_alloc(&dev, AMDXDNA_BO_DEV, (uint32_t)pdi_size, &pdi_bo);
@@ -136,9 +141,9 @@ int main(int argc, char **argv) {
     memcpy(insts_cpu, insts, insts_size);
     flush_range(insts_cpu, insts_size);
 
-    if (xdna_bo_alloc(&dev, AMDXDNA_BO_SHMEM, FULL_A_BYTES, &bo_a) < 0 ||
-        xdna_bo_alloc(&dev, AMDXDNA_BO_SHMEM, TILE_B_BYTES, &bo_b) < 0 ||
-        xdna_bo_alloc(&dev, AMDXDNA_BO_SHMEM, FULL_C_BYTES, &bo_c) < 0 ||
+    if (xdna_bo_alloc(&dev, AMDXDNA_BO_SHMEM, full_a_bytes, &bo_a) < 0 ||
+        xdna_bo_alloc(&dev, AMDXDNA_BO_SHMEM, full_b_bytes, &bo_b) < 0 ||
+        xdna_bo_alloc(&dev, AMDXDNA_BO_SHMEM, full_c_bytes, &bo_c) < 0 ||
         xdna_bo_alloc(&dev, AMDXDNA_BO_CMD, CMD_BO_SIZE, &cmd) < 0) {
         fprintf(stderr, "bo alloc failed\n");
         goto cleanup;
@@ -152,19 +157,44 @@ int main(int argc, char **argv) {
     int8_t *a_cpu = bo_a.mapped;
     int8_t *b_cpu = bo_b.mapped;
     int8_t *c_cpu = bo_c.mapped;
-    for (size_t i = 0; i < FULL_A_BYTES; i++) {
+    for (size_t i = 0; i < full_a_bytes; i++) {
         a_cpu[i] = (int8_t)((int)(i * 7 + 3) % 5 - 2); // [-2, 2]
     }
-    for (size_t i = 0; i < TILE_B_BYTES; i++) {
-        b_cpu[i] = (int8_t)((int)(i * 11 + 1) % 3 - 1); // [-1, 1]
+    if (n_layers == 1) {
+        for (size_t i = 0; i < full_b_bytes; i++) {
+            b_cpu[i] = (int8_t)((int)(i * 11 + 1) % 3 - 1); // [-1, 1]
+        }
+    } else {
+        // Sparse weights for multi-layer shift=0 chain (keeps activations in [-128, 127])
+        memset(b_cpu, 0, full_b_bytes);
+        for (uint32_t l = 0; l < n_layers; l++) {
+            int8_t *wl = b_cpu + (size_t)l * TILE_B_BYTES;
+            for (int c = 0; c < 32; c++) {
+                int r0 = (c + (int)l * 3) % 32;
+                int r1 = (c + (int)l * 7 + 1) % 32;
+                wl[((r0 / 8) * 4 + (c / 8)) * 64 + (r0 % 8) * 8 + (c % 8)] = 1;
+                wl[((r1 / 8) * 4 + (c / 8)) * 64 + (r1 % 8) * 8 + (c % 8)] = (c & 1) ? 1 : -1;
+            }
+        }
     }
-    memset(c_cpu, 0x55, FULL_C_BYTES);
-    flush_range(a_cpu, FULL_A_BYTES);
-    flush_range(b_cpu, TILE_B_BYTES);
-    flush_range(c_cpu, FULL_C_BYTES);
+    memset(c_cpu, 0x55, full_c_bytes);
+    flush_range(a_cpu, full_a_bytes);
+    flush_range(b_cpu, full_b_bytes);
+    flush_range(c_cpu, full_c_bytes);
 
-    for (unsigned t = 0; t < N_TILES; t++) {
-        cpu_ref_tile(a_cpu + t * TILE_A_BYTES, b_cpu, expected + t * TILE_C_BYTES);
+    int8_t tmp0[TILE_C_BYTES], tmp1[TILE_C_BYTES];
+    for (uint32_t t = 0; t < n_tiles; t++) {
+        const int8_t *src = a_cpu + (size_t)t * TILE_A_BYTES;
+        int8_t *dst = expected + (size_t)t * TILE_C_BYTES;
+        if (n_layers == 1) {
+            cpu_ref_tile(src, b_cpu, dst);
+        } else {
+            for (uint32_t l = 0; l < n_layers; l++) {
+                int8_t *cur_dst = (l == n_layers - 1) ? dst : ((l & 1) ? tmp1 : tmp0);
+                cpu_ref_tile(src, b_cpu + (size_t)l * TILE_B_BYTES, cur_dst);
+                src = cur_dst;
+            }
+        }
     }
 
     uint32_t *pkt = cmd.mapped;
@@ -195,25 +225,34 @@ int main(int argc, char **argv) {
     if (rc < 0) { fprintf(stderr, "xdna_ctx_wait: %s\n", strerror(-rc)); goto cleanup; }
     int64_t t1 = now_ns();
 
-    flush_range(c_cpu, FULL_C_BYTES);
+    flush_range(c_cpu, full_c_bytes);
     size_t bad = 0, first_bad = 0;
-    for (size_t i = 0; i < FULL_C_BYTES; i++) {
+    for (size_t i = 0; i < full_c_bytes; i++) {
         if (c_cpu[i] != expected[i]) {
             if (bad == 0) first_bad = i;
             bad++;
         }
     }
     if (bad != 0) {
-        fprintf(stderr, "verify FAILED: %zu/%u wrong, first at %zu (got=%d expected=%d)\n",
-                bad, FULL_C_BYTES, first_bad, (int)c_cpu[first_bad], (int)expected[first_bad]);
+        fprintf(stderr, "verify FAILED: %zu/%zu wrong, first at %zu (got=%d expected=%d)\n",
+                bad, full_c_bytes, first_bad, (int)c_cpu[first_bad], (int)expected[first_bad]);
         goto cleanup;
     }
-    printf("conv1x1 verify OK: %u bytes bit-exact (cold=%.1f us)\n",
-           FULL_C_BYTES, (double)(t1 - t0) / 1000.0);
+    printf("conv1x1 (%u cols) verify OK: %zu bytes bit-exact (cold=%.1f us)\n",
+           n_cols, full_c_bytes, (double)(t1 - t0) / 1000.0);
 
-    // Quick warm timing (100 iters)
+    // Warm timing (50 warmup + 200 iters)
+    for (int i = 0; i < 50; i++) {
+        pkt[0] = (3u << 28) | (0u << 23) | (16u << 12) | 1u;
+        flush_range(pkt, 64);
+        if (xdna_exec(&dev, &ctx, &cmd, handles, 4, &seq) < 0 ||
+            xdna_ctx_wait(&dev, &ctx, seq, WAIT_NS) < 0) {
+            fprintf(stderr, "warmup iter %d failed\n", i);
+            goto cleanup;
+        }
+    }
     int64_t w0 = now_ns();
-    for (int i = 0; i < 100; i++) {
+    for (int i = 0; i < 200; i++) {
         pkt[0] = (3u << 28) | (0u << 23) | (16u << 12) | 1u;
         flush_range(pkt, 64);
         if (xdna_exec(&dev, &ctx, &cmd, handles, 4, &seq) < 0 ||
@@ -223,8 +262,11 @@ int main(int argc, char **argv) {
         }
     }
     int64_t w1 = now_ns();
-    printf("conv1x1 warm (100 iters): mean=%.1f us/call (256 pix x 32x32 MACs = 262K MACs)\n",
-           (double)(w1 - w0) / 1000.0 / 100.0);
+    double mean_us = (double)(w1 - w0) / 1000.0 / 200.0;
+    double ops = (double)n_layers * (double)n_tiles * 64.0 * 32.0 * 32.0 * 2.0; // MAC = 2 ops
+    double gbps = (double)(full_a_bytes + full_c_bytes) / (mean_us * 1e3);
+    printf("conv1x1 (%u cols x %u layers) warm (200 iters): mean=%.1f us (%.3f ms) | %.2f TOPS | %.1f GB/s DDR\n",
+           n_cols, n_layers, mean_us, mean_us / 1000.0, ops / (mean_us * 1e6), gbps);
     exit_code = 0;
 
 cleanup:
@@ -239,6 +281,7 @@ cleanup:
         xdna_bo_close(&dev, &heap);
         xdna_close(&dev);
     }
+    free(expected);
     free(insts);
     free(pdi);
     return exit_code;
